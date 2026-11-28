@@ -3783,10 +3783,13 @@ extern "system" fn unmap(this: This, _sub: u32, written: *const c_void) {
         return;
     }
     let r = resource(this);
-    let Some(info) = footprint(&r.desc) else {
+    // Map currently returns the resource base for every subresource. Until
+    // texture subresource offsets are modelled, only buffer ranges are
+    // unambiguous and safe to report.
+    if r.desc.dimension != BUFFER {
         return;
-    };
-    let Ok(size) = usize::try_from(info.size) else {
+    }
+    let Ok(size) = usize::try_from(r.desc.width) else {
         return;
     };
     let range = if written.is_null() {
