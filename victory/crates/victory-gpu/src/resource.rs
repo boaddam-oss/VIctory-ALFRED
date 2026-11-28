@@ -3802,7 +3802,7 @@ extern "system" fn unmap(this: This, _sub: u32, written: *const c_void) {
     if len != 0 {
         // The tracker knows how to invalidate guarded title pages and any
         // placed texture that overlaps the changed bytes.
-        crate::watch::title_memory_written(r.data() as usize + begin, len, false);
+        crate::title_memory_written(r.data() as usize + begin, len, false);
     }
 }
 extern "system" fn resource_desc(this: This, out: *mut ResourceDesc) {
