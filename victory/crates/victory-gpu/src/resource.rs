@@ -3765,7 +3765,7 @@ extern "system" fn map(this: This, _sub: u32, _read: *const c_void, out: *mut *m
 /// The console resource interface uses the same byte-range shape as
 /// D3D12_RANGE: offsets from the mapped subresource, end exclusive.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct WrittenRange {
     begin: usize,
     end: usize,
