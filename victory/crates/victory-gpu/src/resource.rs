@@ -3762,7 +3762,52 @@ extern "system" fn map(this: This, _sub: u32, _read: *const c_void, out: *mut *m
     }
     S_OK
 }
-extern "system" fn unmap(_: This, _sub: u32, _written: *const c_void) {}
+/// The console resource interface uses the same byte-range shape as
+/// D3D12_RANGE: offsets from the mapped subresource, end exclusive.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct WrittenRange {
+    begin: usize,
+    end: usize,
+}
+
+/// A null range means the whole mapped subresource was written. Invalid
+/// ranges are ignored rather than marking unrelated title memory dirty.
+fn written_span(size: usize, range: Option<WrittenRange>) -> Option<(usize, usize)> {
+    let WrittenRange { begin, end } = range.unwrap_or(WrittenRange { begin: 0, end: size });
+    (begin <= end && end <= size).then_some((begin, end - begin))
+}
+
+extern "system" fn unmap(this: This, _sub: u32, written: *const c_void) {
+    if this.is_null() {
+        return;
+    }
+    let r = resource(this);
+    // Map currently returns the resource base for every subresource. Until
+    // texture subresource offsets are modelled, only buffer ranges are
+    // unambiguous and safe to report.
+    if r.desc.dimension != BUFFER {
+        return;
+    }
+    let Ok(size) = usize::try_from(r.desc.width) else {
+        return;
+    };
+    let range = if written.is_null() {
+        None
+    } else {
+        // SAFETY: the title supplies a pointer to its written byte range.
+        Some(unsafe { written.cast::<WrittenRange>().read_unaligned() })
+    };
+    let Some((begin, len)) = written_span(size, range) else {
+        tracing::warn!(?range, size, "resource Unmap received an invalid written range");
+        return;
+    };
+    if len != 0 {
+        // The tracker knows how to invalidate guarded title pages and any
+        // placed texture that overlaps the changed bytes.
+        crate::title_memory_written(r.data() as usize + begin, len, false);
+    }
+}
 extern "system" fn resource_desc(this: This, out: *mut ResourceDesc) {
     if !out.is_null() {
         // SAFETY: checked non-null; the title passes room for a description.
@@ -3907,6 +3952,15 @@ pub(crate) fn test_buffer(width: u64) -> This {
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    #[test]
+    fn unmap_written_span_checks_bounds_and_null_means_whole() {
+        assert_eq!(written_span(128, None), Some((0, 128)));
+        assert_eq!(written_span(128, Some(WrittenRange { begin: 16, end: 48 })), Some((16, 32)));
+        assert_eq!(written_span(128, Some(WrittenRange { begin: 128, end: 128 })), Some((128, 0)));
+        assert_eq!(written_span(128, Some(WrittenRange { begin: 49, end: 48 })), None);
+        assert_eq!(written_span(128, Some(WrittenRange { begin: 0, end: 129 })), None);
+    }
 
     // Slot eviction's tests: memory stack by skornuta (skornuta/victory-memory-stack 57fb136,
     // GPL-3.0).

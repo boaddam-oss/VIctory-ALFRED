@@ -189,6 +189,9 @@ pub extern "system" fn XMemVirtualAlloc(
             "XMemVirtualAlloc"
         );
     }
+    if !at.is_null() && kind & MEM_RESERVE != 0 {
+        remember_xmem_region(at as usize, flags);
+    }
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
@@ -228,6 +231,24 @@ fn note_protection(protect: u32, kind: u32, flags: u64, at: usize, size: usize) 
     }
 }
 
+/// XMem allocation flags, indexed by the host allocation base. Entries
+/// are replaced if Windows reuses an address; queries use AllocationBase
+/// so commits inside a reservation recover the original console flags.
+static XMEM_REGIONS: LazyLock<RwLock<BTreeMap<usize, u64>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+fn remember_xmem_region(at: usize, flags: u64) {
+    XMEM_REGIONS.write().unwrap_or_else(|e| e.into_inner()).insert(at, flags);
+}
+
+fn xmem_region_flags(allocation_base: usize) -> Option<u64> {
+    XMEM_REGIONS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&allocation_base)
+        .copied()
+}
+
 /// `MEMORY_BASIC_INFORMATION` (the console's first 0x30 bytes are the
 /// same), then the XMem flags and tag.
 #[repr(C)]
@@ -238,10 +259,9 @@ pub struct BasicInformation {
     tag: [u8; 4],
 }
 
-// shortcut: every committed page reports graphics memory and no tag, since
-// all of it is GPU-reachable here (the title's BVH builder, the
-// only caller, wants graphics memory); remember the flags of
-// `XMemVirtualAlloc` regions if a title tells CPU-only memory apart.
+// Committed pages report the original XMem flags recorded for their
+// allocation base. Untracked host allocations retain the historical
+// GRAPHICS fallback; tag data is not exposed by XMemVirtualAlloc.
 pub extern "system" fn XMemVirtualQuery(
     process: HANDLE,
     address: *const c_void,
@@ -258,7 +278,7 @@ pub extern "system" fn XMemVirtualQuery(
         }
         let info = &mut *out;
         info.flags = if info.host.State == MEM_COMMIT {
-            GRAPHICS
+            xmem_region_flags(info.host.AllocationBase as usize).unwrap_or(GRAPHICS)
         } else {
             0
         };
